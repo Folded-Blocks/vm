@@ -1,6 +1,7 @@
 use crate::program::{ Op, Program };
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Deserialize)]
 struct Save {
@@ -35,11 +36,18 @@ fn num(b: &BlockJson, name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn body(b: &BlockJson) -> Rc<Vec<Op>> {
+    Rc::new(compile_chain(b.inputs.get("DO").and_then(|i| i.block.as_deref())))
+}
+
 fn compile_block(b: &BlockJson) -> Option<Op> {
     match b.kind.as_str() {
         "change_x" => Some(Op::ChangeX { dx: num(b, "DX") }),
         "change_y" => Some(Op::ChangeY { dy: num(b, "DY") }),
         "turn" => Some(Op::Turn { degrees: num(b, "DEGREES") }),
+        "set_fps" => Some(Op::SetFps { fps: num(b, "FPS").max(1.0) }),
+        "repeat" => Some(Op::Repeat { times: num(b, "TIMES").max(0.0) as u32, body: body(b) }),
+        "forever" => Some(Op::Forever { body: body(b) }),
         _ => None,
     }
 }

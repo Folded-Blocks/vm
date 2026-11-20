@@ -1,15 +1,24 @@
 mod compile;
 mod program;
+mod script;
 mod sprite;
 
+use script::Script;
 use sprite::Sprite;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{ CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement };
 
+const FPS: f64 = 60.0;
+
 #[wasm_bindgen]
 pub struct Vm {
     sprites: Vec<Sprite>,
+    scripts: Vec<Script>,
+    base_fps: f64,
+    fps: f64,
+    last: Option<f64>,
+    acc: f64,
     width: f64,
     height: f64,
     ctx: CanvasRenderingContext2d,
@@ -26,6 +35,11 @@ impl Vm {
 
         Ok(Vm {
             sprites: Vec::new(),
+            scripts: Vec::new(),
+            base_fps: FPS,
+            fps: FPS,
+            last: None,
+            acc: 0.0,
             width: canvas.width() as f64,
             height: canvas.height() as f64,
             ctx,
@@ -76,17 +90,49 @@ impl Vm {
         Ok(())
     }
 
-    /// Run every script in the program on it
+    /// Compile the program and (re)start its scripts on the sprite
     pub fn start(&mut self, id: usize, program_json: &str) -> Result<(), JsError> {
         let program = compile::compile(program_json)?;
-        let Some(sprite) = self.sprites.get_mut(id) else {
-            return Ok(());
-        };
-        for script in &program.scripts {
-            for op in script {
-                sprite.apply(op);
+        self.scripts.clear();
+        self.fps = self.base_fps;
+        self.last = None;
+        if id < self.sprites.len() {
+            for ops in program.scripts {
+                self.scripts.push(Script::new(id, ops));
             }
         }
         Ok(())
+    }
+
+    pub fn set_fps(&mut self, fps: f64) {
+        let fps = if fps.is_finite() { fps.max(1.0) } else { FPS };
+        self.base_fps = fps;
+        self.fps = fps;
+    }
+
+    pub fn fps(&self) -> f64 {
+        self.base_fps
+    }
+
+    pub fn stop(&mut self) {
+        self.scripts.clear();
+    }
+
+    pub fn frame(&mut self, now: f64) -> Result<bool, JsValue> {
+        let step = 1000.0 / self.fps;
+        let elapsed = match self.last.replace(now) {
+            Some(last) => now - last,
+            None => step,
+        };
+        self.acc += elapsed;
+
+        if self.acc >= step {
+            self.acc %= step;
+            let sprites = &mut self.sprites;
+            let fps = &mut self.fps;
+            self.scripts.retain_mut(|s| s.step(sprites, fps));
+            self.draw()?;
+        }
+        Ok(!self.scripts.is_empty())
     }
 }

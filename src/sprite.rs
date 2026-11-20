@@ -77,6 +77,7 @@ impl Sprite {
             Op::ChangeX { dx } => self.change_x(*dx),
             Op::ChangeY { dy } => self.change_y(*dy),
             Op::Turn { degrees } => self.turn(*degrees),
+            Op::Repeat { .. } | Op::Forever { .. } | Op::SetFps { .. } => {}
         }
     }
 }
