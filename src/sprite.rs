@@ -1,6 +1,5 @@
 use wasm_bindgen::JsValue;
 use web_sys::{ CanvasRenderingContext2d, HtmlImageElement };
-use crate::program::Op;
 
 pub struct Sprite {
     pub x: f64,
@@ -72,12 +71,4 @@ impl Sprite {
         self.direction = 90.0;
     }
 
-    pub fn apply(&mut self, op: &Op) {
-        match op {
-            Op::ChangeX { dx } => self.change_x(*dx),
-            Op::ChangeY { dy } => self.change_y(*dy),
-            Op::Turn { degrees } => self.turn(*degrees),
-            Op::Repeat { .. } | Op::Forever { .. } | Op::SetFps { .. } => {}
-        }
-    }
 }

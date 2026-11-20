@@ -1,78 +1,83 @@
-use crate::program::Op;
+use crate::program::Instr;
 use crate::sprite::Sprite;
 use std::rc::Rc;
 
-enum Kind {
-    Once,
-    Repeat(u32),
-    Forever,
-}
-
-struct Frame {
-    ops: Rc<Vec<Op>>,
-    pc: usize,
-    kind: Kind,
+struct RepeatFrame {
+    start: usize,
+    remaining: u32,
 }
 
 pub struct Script {
     sprite: usize,
-    stack: Vec<Frame>,
+    code: Rc<Vec<Instr>>,
+    pc: usize,
+    repeats: Vec<RepeatFrame>,
 }
 
 impl Script {
-    pub fn new(sprite: usize, ops: Vec<Op>) -> Self {
+    pub fn new(sprite: usize, code: Vec<Instr>) -> Self {
         Script {
             sprite,
-            stack: vec![Frame { ops: Rc::new(ops), pc: 0, kind: Kind::Once }],
+            code: Rc::new(code),
+            pc: 0,
+            repeats: Vec::new(),
         }
     }
 
     /// Runs until the script yields or finishes
     pub fn step(&mut self, sprites: &mut [Sprite], fps: &mut f64) -> bool {
         loop {
-            let Some(frame) = self.stack.last_mut() else {
+            let Some(instr) = self.code.get(self.pc).copied() else {
                 return false;
             };
+            self.pc += 1;
 
-            if frame.pc < frame.ops.len() {
-                let op = frame.ops[frame.pc].clone();
-                frame.pc += 1;
-                match op {
-                    Op::Repeat { times, body } => {
-                        if times > 0 {
-                            self.stack.push(Frame { ops: body, pc: 0, kind: Kind::Repeat(times) });
-                        }
-                    }
-                    Op::Forever { body } => {
-                        self.stack.push(Frame { ops: body, pc: 0, kind: Kind::Forever });
-                    }
-                    Op::SetFps { fps: new } => {
-                        *fps = new;
-                    }
-                    leaf => {
-                        if let Some(s) = sprites.get_mut(self.sprite) {
-                            s.apply(&leaf);
-                        }
+            match instr {
+                Instr::ChangeX { dx } => {
+                    if let Some(sprite) = sprites.get_mut(self.sprite) {
+                        sprite.change_x(dx);
                     }
                 }
-                continue;
-            }
-
-            match &mut frame.kind {
-                Kind::Once => {
-                    self.stack.pop();
+                Instr::ChangeY { dy } => {
+                    if let Some(sprite) = sprites.get_mut(self.sprite) {
+                        sprite.change_y(dy);
+                    }
                 }
-                Kind::Repeat(left) => {
-                    *left -= 1;
-                    if *left == 0 {
-                        self.stack.pop();
+                Instr::Turn { degrees } => {
+                    if let Some(sprite) = sprites.get_mut(self.sprite) {
+                        sprite.turn(degrees);
+                    }
+                }
+                Instr::SetFps { fps: new } => {
+                    *fps = new;
+                }
+                Instr::RepeatStart { count, end } => {
+                    if count == 0 {
+                        self.pc = end + 1;
                     } else {
-                        frame.pc = 0;
+                        self.repeats.push(RepeatFrame {
+                            start: self.pc - 1,
+                            remaining: count,
+                        });
+                    }
+                }
+                Instr::RepeatEnd { start } => {
+                    let Some(frame) = self.repeats.last_mut() else {
+                        return false;
+                    };
+                    if frame.start != start {
+                        return false;
+                    }
+                    if frame.remaining > 1 {
+                        frame.remaining -= 1;
+                        self.pc = start + 1;
+                    } else {
+                        self.repeats.pop();
                     }
                     return true;
                 }
-                Kind::Forever => {
-                    frame.pc = 0;
+                Instr::ForeverEnd { start } => {
+                    self.pc = start;
                     return true;
                 }
             }

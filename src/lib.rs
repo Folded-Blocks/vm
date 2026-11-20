@@ -96,6 +96,7 @@ impl Vm {
         self.scripts.clear();
         self.fps = self.base_fps;
         self.last = None;
+        self.acc = 0.0;
         if id < self.sprites.len() {
             for ops in program.scripts {
                 self.scripts.push(Script::new(id, ops));
