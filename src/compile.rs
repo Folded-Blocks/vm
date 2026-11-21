@@ -36,7 +36,13 @@ fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
     match b.kind.as_str() {
         "change_x" => out.push(Instr::ChangeX { dx: num(b, "DX") }),
         "change_y" => out.push(Instr::ChangeY { dy: num(b, "DY") }),
-        "turn" => out.push(Instr::Turn { degrees: num(b, "DEGREES") }),
+        "turn" => {
+            let angle = num(b, "ANGLE");
+            let ccw = b.fields.get("DIR").and_then(|v| v.as_str()) == Some("CCW");
+            out.push(Instr::Turn {
+                degrees: if ccw { -angle } else { angle },
+            });
+        }
         "set_fps" => out.push(Instr::SetFps { fps: num(b, "FPS").max(1.0) }),
         "repeat" => {
             let start = out.len();
