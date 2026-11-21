@@ -86,6 +86,14 @@ impl Vm {
         self.sprites.get(id).map_or(90.0, |s| s.direction)
     }
 
+    pub fn x(&self, id: usize) -> f64 {
+        self.sprites.get(id).map_or(0.0, |s| s.x)
+    }
+
+    pub fn y(&self, id: usize) -> f64 {
+        self.sprites.get(id).map_or(0.0, |s| s.y)
+    }
+
     pub fn draw(&self) -> Result<(), JsValue> {
         self.ctx.clear_rect(0.0, 0.0, self.width, self.height);
         for sprite in &self.sprites {
