@@ -143,7 +143,7 @@ impl Vm {
             self.acc %= step;
             let sprites = &mut self.sprites;
             let fps = &mut self.fps;
-            self.scripts.retain_mut(|s| s.step(sprites, fps));
+            self.scripts.retain_mut(|s| s.step(sprites, fps, now));
             self.draw()?;
         }
         Ok(!self.scripts.is_empty())

@@ -12,6 +12,7 @@ pub struct Script {
     code: Rc<Vec<Instr>>,
     pc: usize,
     repeats: Vec<RepeatFrame>,
+    wait_until: Option<f64>,
 }
 
 impl Script {
@@ -21,11 +22,19 @@ impl Script {
             code: Rc::new(code),
             pc: 0,
             repeats: Vec::new(),
+            wait_until: None,
         }
     }
 
     /// Runs until the script yields or finishes
-    pub fn step(&mut self, sprites: &mut [Sprite], fps: &mut f64) -> bool {
+    pub fn step(&mut self, sprites: &mut [Sprite], fps: &mut f64, now: f64) -> bool {
+        if let Some(until) = self.wait_until {
+            if now < until {
+                return true;
+            }
+            self.wait_until = None;
+        }
+
         loop {
             let Some(instr) = self.code.get(self.pc).copied() else {
                 return false;
@@ -79,6 +88,27 @@ impl Script {
                 Instr::ForeverEnd { start } => {
                     self.pc = start;
                     return true;
+                }
+                Instr::WhileStart { cond, end } => {
+                    if !cond {
+                        self.pc = end + 1;
+                    }
+                }
+                Instr::WhileEnd { start } => {
+                    self.pc = start;
+                    return true;
+                }
+                Instr::Wait { ms } => {
+                    self.wait_until = Some(now + ms);
+                    return true;
+                }
+                Instr::IfStart { cond, next } => {
+                    if !cond {
+                        self.pc = next;
+                    }
+                }
+                Instr::Jump { target } => {
+                    self.pc = target;
                 }
             }
         }
