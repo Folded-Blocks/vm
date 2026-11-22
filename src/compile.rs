@@ -1,4 +1,4 @@
-use crate::program::{ Instr, Program };
+use crate::program::{ Axis, Instr, Op, Program, Reporter };
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -35,64 +35,83 @@ impl Link {
     }
 }
 
-fn num(b: &BlockJson, name: &str) -> f64 {
-    b.fields
-        .get(name)
-        .and_then(|v| v.as_f64())
+fn field_number(v: &serde_json::Value) -> f64 {
+    v.as_f64()
+        .or_else(|| v.as_bool().map(|t| if t { 1.0 } else { 0.0 }))
         .unwrap_or(0.0)
 }
 
-fn num_input(b: &BlockJson, input: &str) -> Option<f64> {
-    let child = b.inputs.get(input)?.child()?;
-    child.fields.values().find_map(|v| v.as_f64())
-}
-
-fn number(b: &BlockJson, input: &str, field: &str) -> f64 {
-    num_input(b, input).unwrap_or_else(|| num(b, field))
-}
-
-fn boolean(b: &BlockJson, input: &str, field: &str) -> bool {
-    let child = b.inputs.get(input).and_then(|i| i.child());
-    if let Some(child) = child {
-        if let Some(v) = child.fields.get("BOOL").and_then(|v| v.as_bool()) {
-            return v;
-        }
+fn axis(b: &BlockJson) -> Axis {
+    match b.fields.get("AXIS").and_then(|v| v.as_str()) {
+        Some("Y") => Axis::Y,
+        _ => Axis::X,
     }
-    b.fields
-        .get(field)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+}
+
+fn op(b: &BlockJson, name: &str) -> Op {
+    match b.fields.get(name).and_then(|v| v.as_str()) {
+        Some("SUB") => Op::Sub,
+        Some("MUL") => Op::Mul,
+        Some("DIV") => Op::Div,
+        _ => Op::Add,
+    }
+}
+
+fn reporter_of(b: &BlockJson) -> Reporter {
+    match b.kind.as_str() {
+        "position" => Reporter::Position(axis(b)),
+        "arithmetic" => arithmetic(b),
+        _ => Reporter::Number(b.fields.values().map(field_number).next().unwrap_or(0.0)),
+    }
+}
+
+fn arithmetic(b: &BlockJson) -> Reporter {
+    let mut acc = reporter(b, "NUM0", "NUM0");
+    let mut i = 1;
+    while b.inputs.contains_key(&format!("NUM{i}")) {
+        let right = reporter(b, &format!("NUM{i}"), &format!("NUM{i}"));
+        acc = Reporter::Arithmetic {
+            op: op(b, &format!("OP{i}")),
+            left: Box::new(acc),
+            right: Box::new(right),
+        };
+        i += 1;
+    }
+    acc
+}
+
+fn reporter(b: &BlockJson, input: &str, field: &str) -> Reporter {
+    match b.inputs.get(input).and_then(|i| i.child()) {
+        Some(child) => reporter_of(child),
+        None => Reporter::Number(b.fields.get(field).map(field_number).unwrap_or(0.0)),
+    }
 }
 
 fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
     match b.kind.as_str() {
         "change_x" =>
             out.push(Instr::ChangeX {
-                dx: number(b, "DX", "DX"),
+                dx: reporter(b, "DX", "DX"),
             }),
         "change_y" =>
             out.push(Instr::ChangeY {
-                dy: number(b, "DY", "DY"),
+                dy: reporter(b, "DY", "DY"),
             }),
         "turn" => {
-            let angle = number(b, "DEGREES", "ANGLE");
             let ccw = b.fields.get("DIR").and_then(|v| v.as_str()) == Some("CCW");
             out.push(Instr::Turn {
-                degrees: if ccw {
-                    -angle
-                } else {
-                    angle
-                },
+                degrees: reporter(b, "DEGREES", "ANGLE"),
+                ccw,
             });
         }
         "set_fps" =>
             out.push(Instr::SetFps {
-                fps: number(b, "FPS", "FPS").max(1.0),
+                fps: reporter(b, "FPS", "FPS"),
             }),
         "repeat" => {
             let start = out.len();
             out.push(Instr::RepeatStart {
-                count: number(b, "TIMES", "TIMES").max(0.0) as u32,
+                count: reporter(b, "TIMES", "TIMES"),
                 end: 0,
             });
             compile_chain(
@@ -102,7 +121,7 @@ fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
             let end = out.len();
             out.push(Instr::RepeatEnd { start });
             out[start] = Instr::RepeatStart {
-                count: number(b, "TIMES", "TIMES").max(0.0) as u32,
+                count: reporter(b, "TIMES", "TIMES"),
                 end,
             };
         }
@@ -117,7 +136,7 @@ fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
         "while" => {
             let start = out.len();
             out.push(Instr::WhileStart {
-                cond: boolean(b, "COND", "COND"),
+                cond: reporter(b, "COND", "COND"),
                 end: 0,
             });
             compile_chain(
@@ -127,17 +146,19 @@ fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
             let end = out.len();
             out.push(Instr::WhileEnd { start });
             out[start] = Instr::WhileStart {
-                cond: boolean(b, "COND", "COND"),
+                cond: reporter(b, "COND", "COND"),
                 end,
             };
         }
         "wait" => {
-            let time = number(b, "TIME", "TIME").max(0.0);
-            let ms = match b.fields.get("UNIT").and_then(|v| v.as_str()) {
-                Some("MS") => time,
-                _ => time * 1000.0,
+            let factor = match b.fields.get("UNIT").and_then(|v| v.as_str()) {
+                Some("MS") => 1.0,
+                _ => 1000.0,
             };
-            out.push(Instr::Wait { ms });
+            out.push(Instr::Wait {
+                ms: reporter(b, "TIME", "TIME"),
+                factor,
+            });
         }
         "controls_if" | "if" => {
             let mut jumps = Vec::new();
@@ -150,7 +171,7 @@ fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
                 }
                 let start = out.len();
                 out.push(Instr::IfStart {
-                    cond: boolean(b, &cond, &cond),
+                    cond: reporter(b, &cond, &cond),
                     next: 0,
                 });
                 compile_chain(
@@ -161,7 +182,7 @@ fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
                 out.push(Instr::Jump { target: 0 });
                 let next = out.len();
                 out[start] = Instr::IfStart {
-                    cond: boolean(b, &cond, &cond),
+                    cond: reporter(b, &cond, &cond),
                     next,
                 };
                 branch += 1;

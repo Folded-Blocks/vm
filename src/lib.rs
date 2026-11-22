@@ -131,6 +131,21 @@ impl Vm {
         self.scripts.clear();
     }
 
+    pub fn debug(&self) -> String {
+        let mut out = format!("fps {} \nscripts {}\n", self.fps, self.base_fps, self.scripts.len());
+        for (i, s) in self.scripts.iter().enumerate() {
+            out.push_str(
+                &format!("  script {i}: sprite {} pc {}/{}\n", s.sprite(), s.pc(), s.code_len())
+            );
+        }
+        for (i, sp) in self.sprites.iter().enumerate() {
+            out.push_str(
+                &format!("  sprite {i}: x {:.1} y {:.1} dir {:.1}\n", sp.x, sp.y, sp.direction)
+            );
+        }
+        out
+    }
+
     pub fn frame(&mut self, now: f64) -> Result<bool, JsValue> {
         let step = 1000.0 / self.fps;
         let elapsed = match self.last.replace(now) {

@@ -16,6 +16,18 @@ pub struct Script {
 }
 
 impl Script {
+    pub fn sprite(&self) -> usize {
+        self.sprite
+    }
+
+    pub fn pc(&self) -> usize {
+        self.pc
+    }
+
+    pub fn code_len(&self) -> usize {
+        self.code.len()
+    }
+
     pub fn new(sprite: usize, code: Vec<Instr>) -> Self {
         Script {
             sprite,
@@ -36,7 +48,7 @@ impl Script {
         }
 
         loop {
-            let Some(instr) = self.code.get(self.pc).copied() else {
+            let Some(instr) = self.code.get(self.pc).cloned() else {
                 return false;
             };
             self.pc += 1;
@@ -44,23 +56,27 @@ impl Script {
             match instr {
                 Instr::ChangeX { dx } => {
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
+                        let dx = dx.eval(Some(sprite));
                         sprite.change_x(dx);
                     }
                 }
                 Instr::ChangeY { dy } => {
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
+                        let dy = dy.eval(Some(sprite));
                         sprite.change_y(dy);
                     }
                 }
-                Instr::Turn { degrees } => {
+                Instr::Turn { degrees, ccw } => {
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        sprite.turn(degrees);
+                        let degrees = degrees.eval(Some(sprite));
+                        sprite.turn(if ccw { -degrees } else { degrees });
                     }
                 }
                 Instr::SetFps { fps: new } => {
-                    *fps = new;
+                    *fps = new.eval(sprites.get(self.sprite)).max(1.0);
                 }
                 Instr::RepeatStart { count, end } => {
+                    let count = count.eval(sprites.get(self.sprite)).max(0.0) as u32;
                     if count == 0 {
                         self.pc = end + 1;
                     } else {
@@ -90,7 +106,7 @@ impl Script {
                     return true;
                 }
                 Instr::WhileStart { cond, end } => {
-                    if !cond {
+                    if !cond.truthy(sprites.get(self.sprite)) {
                         self.pc = end + 1;
                     }
                 }
@@ -98,12 +114,13 @@ impl Script {
                     self.pc = start;
                     return true;
                 }
-                Instr::Wait { ms } => {
-                    self.wait_until = Some(now + ms);
+                Instr::Wait { ms, factor } => {
+                    let ms = ms.eval(sprites.get(self.sprite)) * factor;
+                    self.wait_until = Some(now + ms.max(0.0));
                     return true;
                 }
                 Instr::IfStart { cond, next } => {
-                    if !cond {
+                    if !cond.truthy(sprites.get(self.sprite)) {
                         self.pc = next;
                     }
                 }
