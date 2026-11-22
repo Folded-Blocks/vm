@@ -139,7 +139,7 @@ fn compile_block(b: &BlockJson, out: &mut Vec<Instr>) {
             };
             out.push(Instr::Wait { ms });
         }
-        "controls_if" => {
+        "controls_if" | "if" => {
             let mut jumps = Vec::new();
             let mut branch = 0;
             loop {
