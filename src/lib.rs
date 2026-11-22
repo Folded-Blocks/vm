@@ -132,7 +132,7 @@ impl Vm {
     }
 
     pub fn debug(&self) -> String {
-        let mut out = format!("fps {} \nscripts {}\n", self.fps, self.base_fps, self.scripts.len());
+        let mut out = format!("fps {}\nscripts {}\n", self.fps, self.scripts.len());
         for (i, s) in self.scripts.iter().enumerate() {
             out.push_str(
                 &format!("  script {i}: sprite {} pc {}/{}\n", s.sprite(), s.pc(), s.code_len())
