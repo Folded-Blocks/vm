@@ -7,11 +7,17 @@ struct RepeatFrame {
     remaining: u32,
 }
 
+struct CallFrame {
+    ret: usize,
+    args: Vec<f64>,
+}
+
 pub struct Script {
     sprite: usize,
     code: Rc<Vec<Instr>>,
     pc: usize,
     repeats: Vec<RepeatFrame>,
+    calls: Vec<CallFrame>,
     wait_until: Option<f64>,
 }
 
@@ -34,6 +40,7 @@ impl Script {
             code: Rc::new(code),
             pc: 0,
             repeats: Vec::new(),
+            calls: Vec::new(),
             wait_until: None,
         }
     }
@@ -55,28 +62,33 @@ impl Script {
 
             match instr {
                 Instr::ChangeX { dx } => {
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let dx = dx.eval(Some(sprite));
+                        let dx = dx.eval(Some(sprite), args);
                         sprite.change_x(dx);
                     }
                 }
                 Instr::ChangeY { dy } => {
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let dy = dy.eval(Some(sprite));
+                        let dy = dy.eval(Some(sprite), args);
                         sprite.change_y(dy);
                     }
                 }
                 Instr::Turn { degrees, ccw } => {
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let degrees = degrees.eval(Some(sprite));
+                        let degrees = degrees.eval(Some(sprite), args);
                         sprite.turn(if ccw { -degrees } else { degrees });
                     }
                 }
                 Instr::SetFps { fps: new } => {
-                    *fps = new.eval(sprites.get(self.sprite)).max(1.0);
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    *fps = new.eval(sprites.get(self.sprite), args).max(1.0);
                 }
                 Instr::RepeatStart { count, end } => {
-                    let count = count.eval(sprites.get(self.sprite)).max(0.0) as u32;
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    let count = count.eval(sprites.get(self.sprite), args).max(0.0) as u32;
                     if count == 0 {
                         self.pc = end + 1;
                     } else {
@@ -106,7 +118,8 @@ impl Script {
                     return true;
                 }
                 Instr::WhileStart { cond, end } => {
-                    if !cond.truthy(sprites.get(self.sprite)) {
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    if !cond.truthy(sprites.get(self.sprite), args) {
                         self.pc = end + 1;
                     }
                 }
@@ -115,17 +128,40 @@ impl Script {
                     return true;
                 }
                 Instr::Wait { ms, factor } => {
-                    let ms = ms.eval(sprites.get(self.sprite)) * factor;
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    let ms = ms.eval(sprites.get(self.sprite), args) * factor;
                     self.wait_until = Some(now + ms.max(0.0));
                     return true;
                 }
                 Instr::IfStart { cond, next } => {
-                    if !cond.truthy(sprites.get(self.sprite)) {
+                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    if !cond.truthy(sprites.get(self.sprite), args) {
                         self.pc = next;
                     }
                 }
                 Instr::Jump { target } => {
                     self.pc = target;
+                }
+                Instr::Call { entry, args } => {
+                    let sprite = sprites.get(self.sprite);
+                    let bound = args
+                        .iter()
+                        .map(|a| a.eval(sprite, &[]))
+                        .collect::<Vec<f64>>();
+                    self.calls.push(CallFrame {
+                        ret: self.pc,
+                        args: bound,
+                    });
+                    self.pc = entry;
+                }
+                Instr::Return { value } => {
+                    let Some(frame) = self.calls.pop() else {
+                        return false;
+                    };
+                    if let Some(value) = value {
+                        value.eval(sprites.get(self.sprite), &frame.args);
+                    }
+                    self.pc = frame.ret;
                 }
             }
         }

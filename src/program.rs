@@ -3,7 +3,7 @@ use crate::sprite::Sprite;
 #[derive(Clone, Copy)]
 pub enum Axis {
     X,
-    Y
+    Y,
 }
 
 #[derive(Clone, Copy)]
@@ -11,7 +11,7 @@ pub enum Op {
     Add,
     Sub,
     Mul,
-    Div
+    Div,
 }
 
 impl Op {
@@ -20,7 +20,7 @@ impl Op {
             Op::Add => a + b,
             Op::Sub => a - b,
             Op::Mul => a * b,
-            Op::Div => if b == 0.0 { 0.0 } else { a / b },
+            Op::Div => if b == 0.0 { 0.0 } else { a / b }
         }
     }
 }
@@ -30,45 +30,87 @@ impl Op {
 pub enum Reporter {
     Number(f64),
     Position(Axis),
+    /// The value a procedure was called with, by argument position
+    Arg(usize),
     Arithmetic {
         op: Op,
         left: Box<Reporter>,
-        right: Box<Reporter>
-    }
+        right: Box<Reporter>,
+    },
 }
 
 impl Reporter {
-    pub fn eval(&self, sprite: Option<&Sprite>) -> f64 {
+    pub fn eval(&self, sprite: Option<&Sprite>, args: &[f64]) -> f64 {
         match self {
             Reporter::Number(n) => *n,
             Reporter::Position(axis) =>
-                sprite.map_or(0.0, |s| match axis {
-                    Axis::X => s.x,
-                    Axis::Y => s.y,
+                sprite.map_or(0.0, |s| {
+                    match axis {
+                        Axis::X => s.x,
+                        Axis::Y => s.y,
+                    }
                 }),
-            Reporter::Arithmetic { op, left, right } => op.apply(left.eval(sprite), right.eval(sprite)),
+            Reporter::Arg(i) => args.get(*i).copied().unwrap_or(0.0),
+            Reporter::Arithmetic { op, left, right } =>
+                op.apply(left.eval(sprite, args), right.eval(sprite, args)),
         }
     }
 
-    pub fn truthy(&self, sprite: Option<&Sprite>) -> bool {
-        self.eval(sprite) != 0.0
+    pub fn truthy(&self, sprite: Option<&Sprite>, args: &[f64]) -> bool {
+        self.eval(sprite, args) != 0.0
     }
 }
 
 #[derive(Clone)]
 pub enum Instr {
-    ChangeX { dx: Reporter },
-    ChangeY { dy: Reporter },
-    Turn { degrees: Reporter, ccw: bool },
-    SetFps { fps: Reporter },
-    RepeatStart { count: Reporter, end: usize },
-    RepeatEnd { start: usize },
-    ForeverEnd { start: usize },
-    WhileStart { cond: Reporter, end: usize },
-    WhileEnd { start: usize },
-    Wait { ms: Reporter, factor: f64 },
-    IfStart { cond: Reporter, next: usize },
-    Jump { target: usize }
+    ChangeX {
+        dx: Reporter,
+    },
+    ChangeY {
+        dy: Reporter,
+    },
+    Turn {
+        degrees: Reporter,
+        ccw: bool,
+    },
+    SetFps {
+        fps: Reporter,
+    },
+    RepeatStart {
+        count: Reporter,
+        end: usize,
+    },
+    RepeatEnd {
+        start: usize,
+    },
+    ForeverEnd {
+        start: usize,
+    },
+    WhileStart {
+        cond: Reporter,
+        end: usize,
+    },
+    WhileEnd {
+        start: usize,
+    },
+    Wait {
+        ms: Reporter,
+        factor: f64,
+    },
+    IfStart {
+        cond: Reporter,
+        next: usize,
+    },
+    Jump {
+        target: usize,
+    },
+    Call {
+        entry: usize,
+        args: Vec<Reporter>,
+    },
+    Return {
+        value: Option<Reporter>,
+    },
 }
 
 pub struct Program {
