@@ -1,6 +1,9 @@
-use crate::program::Instr;
+use crate::program::{ Instr, Locals };
 use crate::sprite::Sprite;
 use std::rc::Rc;
+
+const MAX_STEPS: usize = 100_000; // per frame
+const MAX_CALLS: usize = 100_000;
 
 struct RepeatFrame {
     start: usize,
@@ -9,7 +12,9 @@ struct RepeatFrame {
 
 struct CallFrame {
     ret: usize,
-    args: Vec<f64>,
+    locals: Locals,
+    slot: Option<usize>,
+    repeats: usize,
 }
 
 pub struct Script {
@@ -18,6 +23,7 @@ pub struct Script {
     pc: usize,
     repeats: Vec<RepeatFrame>,
     calls: Vec<CallFrame>,
+    base: Locals,
     wait_until: Option<f64>,
 }
 
@@ -41,8 +47,17 @@ impl Script {
             pc: 0,
             repeats: Vec::new(),
             calls: Vec::new(),
+            base: Locals::default(),
             wait_until: None,
         }
+    }
+
+    fn locals(&self) -> &Locals {
+        self.calls.last().map_or(&self.base, |f| &f.locals)
+    }
+
+    fn locals_mut(&mut self) -> &mut Locals {
+        self.calls.last_mut().map_or(&mut self.base, |f| &mut f.locals)
     }
 
     /// Runs until the script yields or finishes
@@ -54,7 +69,7 @@ impl Script {
             self.wait_until = None;
         }
 
-        loop {
+        for _ in 0..MAX_STEPS {
             let Some(instr) = self.code.get(self.pc).cloned() else {
                 return false;
             };
@@ -62,33 +77,33 @@ impl Script {
 
             match instr {
                 Instr::ChangeX { dx } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    let locals = self.locals();
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let dx = dx.eval(Some(sprite), args);
+                        let dx = dx.eval(Some(sprite), locals);
                         sprite.change_x(dx);
                     }
                 }
                 Instr::ChangeY { dy } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    let locals = self.locals();
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let dy = dy.eval(Some(sprite), args);
+                        let dy = dy.eval(Some(sprite), locals);
                         sprite.change_y(dy);
                     }
                 }
                 Instr::Turn { degrees, ccw } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
+                    let locals = self.locals();
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let degrees = degrees.eval(Some(sprite), args);
+                        let degrees = degrees.eval(Some(sprite), locals);
                         sprite.turn(if ccw { -degrees } else { degrees });
                     }
                 }
                 Instr::SetFps { fps: new } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
-                    *fps = new.eval(sprites.get(self.sprite), args).max(1.0);
+                    let locals = self.locals();
+                    *fps = new.eval(sprites.get(self.sprite), locals).max(1.0);
                 }
                 Instr::RepeatStart { count, end } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
-                    let count = count.eval(sprites.get(self.sprite), args).max(0.0) as u32;
+                    let locals = self.locals();
+                    let count = count.eval(sprites.get(self.sprite), locals).max(0.0) as u32;
                     if count == 0 {
                         self.pc = end + 1;
                     } else {
@@ -118,8 +133,8 @@ impl Script {
                     return true;
                 }
                 Instr::WhileStart { cond, end } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
-                    if !cond.truthy(sprites.get(self.sprite), args) {
+                    let locals = self.locals();
+                    if !cond.truthy(sprites.get(self.sprite), locals) {
                         self.pc = end + 1;
                     }
                 }
@@ -128,42 +143,58 @@ impl Script {
                     return true;
                 }
                 Instr::Wait { ms, factor } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
-                    let ms = ms.eval(sprites.get(self.sprite), args) * factor;
+                    let locals = self.locals();
+                    let ms = ms.eval(sprites.get(self.sprite), locals) * factor;
                     self.wait_until = Some(now + ms.max(0.0));
                     return true;
                 }
                 Instr::IfStart { cond, next } => {
-                    let args = self.calls.last().map_or(&[][..], |f| f.args.as_slice());
-                    if !cond.truthy(sprites.get(self.sprite), args) {
+                    let locals = self.locals();
+                    if !cond.truthy(sprites.get(self.sprite), locals) {
                         self.pc = next;
                     }
                 }
                 Instr::Jump { target } => {
                     self.pc = target;
                 }
-                Instr::Call { entry, args } => {
+                Instr::Call { entry, args, slot } => {
+                    if self.calls.len() >= MAX_CALLS {
+                        return false;
+                    }
                     let sprite = sprites.get(self.sprite);
+                    let caller = self.locals();
                     let bound = args
                         .iter()
-                        .map(|a| a.eval(sprite, &[]))
+                        .map(|a| a.eval(sprite, caller))
                         .collect::<Vec<f64>>();
                     self.calls.push(CallFrame {
                         ret: self.pc,
-                        args: bound,
+                        locals: Locals::new(bound),
+                        slot,
+                        repeats: self.repeats.len(),
                     });
                     self.pc = entry;
+                }
+                Instr::Store { slot, value } => {
+                    let value = value.eval(sprites.get(self.sprite), self.locals());
+                    self.locals_mut().store(slot, value);
                 }
                 Instr::Return { value } => {
                     let Some(frame) = self.calls.pop() else {
                         return false;
                     };
-                    if let Some(value) = value {
-                        value.eval(sprites.get(self.sprite), &frame.args);
+                    if let Some(slot) = frame.slot {
+                        let value = value.map_or(0.0, |v| {
+                            v.eval(sprites.get(self.sprite), &frame.locals)
+                        });
+                        self.locals_mut().store(slot, value);
                     }
+                    self.repeats.truncate(frame.repeats);
                     self.pc = frame.ret;
                 }
             }
         }
+        // Out of steps, carry on from here next frame
+        true
     }
 }

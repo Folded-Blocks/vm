@@ -64,11 +64,60 @@ fn extra<'a>(b: &'a BlockJson, key: &str) -> Option<&'a serde_json::Value> {
     b.extra.as_ref()?.get(key)
 }
 
-fn reporter_of(b: &BlockJson) -> Reporter {
+#[derive(Default)]
+struct Code {
+    out: Vec<Instr>,
+    calls: Vec<(usize, String)>,
+    temps: usize,
+}
+
+impl Code {
+    fn slot(&mut self) -> usize {
+        self.temps += 1;
+        self.temps - 1
+    }
+
+    /// Save a value now, so a call that runs after it can't change it
+    fn pin(&mut self, value: Reporter) -> Reporter {
+        match value {
+            Reporter::Position(_) | Reporter::Arithmetic { .. } => {
+                let slot = self.slot();
+                self.out.push(Instr::Store { slot, value });
+                Reporter::Temp(slot)
+            }
+            _ => value,
+        }
+    }
+}
+
+fn has_call(b: &BlockJson) -> bool {
+    b.kind == "call" || b.inputs.values().any(|i| i.child().is_some_and(has_call))
+}
+
+fn input_has_call(b: &BlockJson, input: &str) -> bool {
+    b.inputs.get(input).and_then(|i| i.child()).is_some_and(has_call)
+}
+
+fn compile_call(c: &mut Code, b: &BlockJson, slot: Option<usize>) {
+    let id = extra(b, "id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let args = call_args(c, b);
+    c.calls.push((c.out.len(), id));
+    c.out.push(Instr::Call { entry: 0, args, slot });
+}
+
+fn reporter_of(c: &mut Code, b: &BlockJson) -> Reporter {
     match b.kind.as_str() {
         "position" => Reporter::Position(axis(b)),
-        "arithmetic" => arithmetic(b),
+        "arithmetic" => arithmetic(c, b),
         "procedure_arg" => arg_reporter(b),
+        "call" => {
+            let slot = c.slot();
+            compile_call(c, b, Some(slot));
+            Reporter::Temp(slot)
+        }
         _ => Reporter::Number(b.fields.values().map(field_number).next().unwrap_or(0.0)),
     }
 }
@@ -95,11 +144,14 @@ fn arg_reporter(b: &BlockJson) -> Reporter {
     }
 }
 
-fn arithmetic(b: &BlockJson) -> Reporter {
-    let mut acc = reporter(b, "NUM0", "NUM0");
+fn arithmetic(c: &mut Code, b: &BlockJson) -> Reporter {
+    let mut acc = reporter(c, b, "NUM0", "NUM0");
     let mut i = 1;
     while b.inputs.contains_key(&format!("NUM{i}")) {
-        let right = reporter(b, &format!("NUM{i}"), &format!("NUM{i}"));
+        if input_has_call(b, &format!("NUM{i}")) {
+            acc = c.pin(acc);
+        }
+        let right = reporter(c, b, &format!("NUM{i}"), &format!("NUM{i}"));
         acc = Reporter::Arithmetic {
             op: op(b, &format!("OP{i}")),
             left: Box::new(acc),
@@ -110,14 +162,14 @@ fn arithmetic(b: &BlockJson) -> Reporter {
     acc
 }
 
-fn reporter(b: &BlockJson, input: &str, field: &str) -> Reporter {
+fn reporter(c: &mut Code, b: &BlockJson, input: &str, field: &str) -> Reporter {
     match b.inputs.get(input).and_then(|i| i.child()) {
-        Some(child) => reporter_of(child),
+        Some(child) => reporter_of(c, child),
         None => Reporter::Number(b.fields.get(field).map(field_number).unwrap_or(0.0)),
     }
 }
 
-fn call_args(b: &BlockJson) -> Vec<Reporter> {
+fn call_args(c: &mut Code, b: &BlockJson) -> Vec<Reporter> {
     let parts = extra(b, "parts")
         .and_then(|v| v.as_array())
         .cloned()
@@ -153,153 +205,112 @@ fn call_args(b: &BlockJson) -> Vec<Reporter> {
                     .unwrap_or(0);
                 out.push(Reporter::Number(index as f64));
             }
-            _ => out.push(reporter(b, &format!("PART{i}"), &format!("PART{i}"))),
+            _ => {
+                let input = format!("PART{i}");
+                if input_has_call(b, &input) {
+                    out = out
+                        .into_iter()
+                        .map(|a| c.pin(a))
+                        .collect();
+                }
+                out.push(reporter(c, b, &input, &input));
+            }
         }
     }
     out
 }
 
-fn compile_block(b: &BlockJson, out: &mut Vec<Instr>, calls: &mut Vec<(usize, String)>) {
+fn compile_block(b: &BlockJson, c: &mut Code) {
+    c.temps = 0;
     match b.kind.as_str() {
-        "change_x" =>
-            out.push(Instr::ChangeX {
-                dx: reporter(b, "DX", "DX"),
-            }),
-        "change_y" =>
-            out.push(Instr::ChangeY {
-                dy: reporter(b, "DY", "DY"),
-            }),
+        "change_x" => {
+            let dx = reporter(c, b, "DX", "DX");
+            c.out.push(Instr::ChangeX { dx });
+        }
+        "change_y" => {
+            let dy = reporter(c, b, "DY", "DY");
+            c.out.push(Instr::ChangeY { dy });
+        }
         "turn" => {
             let ccw = b.fields.get("DIR").and_then(|v| v.as_str()) == Some("CCW");
-            out.push(Instr::Turn {
-                degrees: reporter(b, "DEGREES", "ANGLE"),
-                ccw,
-            });
+            let degrees = reporter(c, b, "DEGREES", "ANGLE");
+            c.out.push(Instr::Turn { degrees, ccw });
         }
-        "set_fps" =>
-            out.push(Instr::SetFps {
-                fps: reporter(b, "FPS", "FPS"),
-            }),
-        "call" => {
-            let id = extra(b, "id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            calls.push((out.len(), id));
-            out.push(Instr::Call {
-                entry: 0,
-                args: call_args(b),
-            });
+        "set_fps" => {
+            let fps = reporter(c, b, "FPS", "FPS");
+            c.out.push(Instr::SetFps { fps });
         }
-        "procedure_return" =>
-            out.push(Instr::Return {
-                value: Some(reporter(b, "VALUE", "VALUE")),
-            }),
+        "call" => compile_call(c, b, None),
+        "procedure_return" => {
+            let value = reporter(c, b, "VALUE", "VALUE");
+            c.out.push(Instr::Return { value: Some(value) });
+        }
         "repeat" => {
-            let start = out.len();
-            out.push(Instr::RepeatStart {
-                count: reporter(b, "TIMES", "TIMES"),
-                end: 0,
-            });
-            compile_chain(
-                b.inputs.get("DO").and_then(|i| i.child()),
-                out,
-                calls
-            );
-            let end = out.len();
-            out.push(Instr::RepeatEnd { start });
-            out[start] = Instr::RepeatStart {
-                count: reporter(b, "TIMES", "TIMES"),
-                end,
-            };
+            let count = reporter(c, b, "TIMES", "TIMES");
+            let start = c.out.len();
+            c.out.push(Instr::RepeatStart { count: count.clone(), end: 0 });
+            compile_chain(b.inputs.get("DO").and_then(|i| i.child()), c);
+            let end = c.out.len();
+            c.out.push(Instr::RepeatEnd { start });
+            c.out[start] = Instr::RepeatStart { count, end };
         }
         "forever" => {
-            let start = out.len();
-            compile_chain(
-                b.inputs.get("DO").and_then(|i| i.child()),
-                out,
-                calls
-            );
-            out.push(Instr::ForeverEnd { start });
+            let start = c.out.len();
+            compile_chain(b.inputs.get("DO").and_then(|i| i.child()), c);
+            c.out.push(Instr::ForeverEnd { start });
         }
         "while" => {
-            let start = out.len();
-            out.push(Instr::WhileStart {
-                cond: reporter(b, "COND", "COND"),
-                end: 0,
-            });
-            compile_chain(
-                b.inputs.get("DO").and_then(|i| i.child()),
-                out,
-                calls
-            );
-            let end = out.len();
-            out.push(Instr::WhileEnd { start });
-            out[start] = Instr::WhileStart {
-                cond: reporter(b, "COND", "COND"),
-                end,
-            };
+            // Loop back to here, so calls in the condition run again
+            let start = c.out.len();
+            let cond = reporter(c, b, "COND", "COND");
+            let check = c.out.len();
+            c.out.push(Instr::WhileStart { cond: cond.clone(), end: 0 });
+            compile_chain(b.inputs.get("DO").and_then(|i| i.child()), c);
+            let end = c.out.len();
+            c.out.push(Instr::WhileEnd { start });
+            c.out[check] = Instr::WhileStart { cond, end };
         }
         "wait" => {
             let factor = match b.fields.get("UNIT").and_then(|v| v.as_str()) {
                 Some("MS") => 1.0,
                 _ => 1000.0,
             };
-            out.push(Instr::Wait {
-                ms: reporter(b, "TIME", "TIME"),
-                factor,
-            });
+            let ms = reporter(c, b, "TIME", "TIME");
+            c.out.push(Instr::Wait { ms, factor });
         }
         "controls_if" | "if" => {
             let mut jumps = Vec::new();
             let mut branch = 0;
             loop {
-                let cond = format!("IF{branch}");
+                let input = format!("IF{branch}");
                 let body = format!("DO{branch}");
-                if !b.inputs.contains_key(&cond) {
+                if !b.inputs.contains_key(&input) {
                     break;
                 }
-                let start = out.len();
-                out.push(Instr::IfStart {
-                    cond: reporter(b, &cond, &cond),
-                    next: 0,
-                });
-                compile_chain(
-                    b.inputs.get(&body).and_then(|i| i.child()),
-                    out,
-                    calls
-                );
-                jumps.push(out.len());
-                out.push(Instr::Jump { target: 0 });
-                let next = out.len();
-                out[start] = Instr::IfStart {
-                    cond: reporter(b, &cond, &cond),
-                    next,
-                };
+                let cond = reporter(c, b, &input, &input);
+                let start = c.out.len();
+                c.out.push(Instr::IfStart { cond: cond.clone(), next: 0 });
+                compile_chain(b.inputs.get(&body).and_then(|i| i.child()), c);
+                jumps.push(c.out.len());
+                c.out.push(Instr::Jump { target: 0 });
+                let next = c.out.len();
+                c.out[start] = Instr::IfStart { cond, next };
                 branch += 1;
             }
-            compile_chain(
-                b.inputs.get("ELSE").and_then(|i| i.child()),
-                out,
-                calls
-            );
-            let end = out.len();
+            compile_chain(b.inputs.get("ELSE").and_then(|i| i.child()), c);
+            let end = c.out.len();
             for j in jumps {
-                out[j] = Instr::Jump { target: end };
+                c.out[j] = Instr::Jump { target: end };
             }
         }
         _ => {}
     }
 }
 
-fn compile_chain(
-    first: Option<&BlockJson>,
-    out: &mut Vec<Instr>,
-    calls: &mut Vec<(usize, String)>
-) {
+fn compile_chain(first: Option<&BlockJson>, c: &mut Code) {
     let mut current = first;
     while let Some(b) = current {
-        compile_block(b, out, calls);
+        compile_block(b, c);
         current = b.next.as_ref().and_then(|n| n.child());
     }
 }
@@ -320,33 +331,34 @@ pub fn compile(json: &str) -> Result<Program, serde_json::Error> {
                 b.fields.get("EVENT").and_then(|v| v.as_str()) == Some("RUN")
         })
         .map(|hat| {
-            let mut code = Vec::new();
-            let mut calls = Vec::new();
-            compile_chain(
-                hat.inputs.get("DO").and_then(|i| i.child()),
-                &mut code,
-                &mut calls
-            );
-            code.push(Instr::Return { value: None });
+            let mut c = Code::default();
+            compile_chain(hat.inputs.get("DO").and_then(|i| i.child()), &mut c);
+            c.out.push(Instr::Return { value: None });
 
             // Procedure bodies live after the script, so a call can jump to them
             let mut entries = HashMap::new();
             for def in &defs {
                 if let Some(id) = &def.id {
-                    entries.insert(id.clone(), code.len());
+                    entries.insert(id.clone(), c.out.len());
                 }
-                compile_chain(
-                    def.inputs.get("BODY").and_then(|i| i.child()),
-                    &mut code,
-                    &mut calls
-                );
-                code.push(Instr::Return { value: None });
+                compile_chain(def.inputs.get("BODY").and_then(|i| i.child()), &mut c);
+                c.out.push(Instr::Return { value: None });
             }
 
+            let Code { out: mut code, calls, .. } = c;
             for (at, id) in calls {
-                if let Some(&entry) = entries.get(&id) {
-                    if let Instr::Call { args, .. } = code[at].clone() {
-                        code[at] = Instr::Call { entry, args };
+                let Instr::Call { entry, slot, .. } = &mut code[at] else {
+                    continue;
+                };
+                match (entries.get(&id), *slot) {
+                    (Some(&found), _) => {
+                        *entry = found;
+                    }
+                    (None, Some(slot)) => {
+                        code[at] = Instr::Store { slot, value: Reporter::Number(0.0) };
+                    }
+                    (None, None) => {
+                        code[at] = Instr::Jump { target: at + 1 };
                     }
                 }
             }

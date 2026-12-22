@@ -25,6 +25,25 @@ impl Op {
     }
 }
 
+#[derive(Default)]
+pub struct Locals {
+    pub args: Vec<f64>,
+    temps: Vec<f64>,
+}
+
+impl Locals {
+    pub fn new(args: Vec<f64>) -> Self {
+        Locals { args, temps: Vec::new() }
+    }
+
+    pub fn store(&mut self, slot: usize, value: f64) {
+        if self.temps.len() <= slot {
+            self.temps.resize(slot + 1, 0.0);
+        }
+        self.temps[slot] = value;
+    }
+}
+
 /// A value read when the instruction runs, not when it is compiled
 #[derive(Clone)]
 pub enum Reporter {
@@ -32,6 +51,7 @@ pub enum Reporter {
     Position(Axis),
     /// The value a procedure was called with, by argument position
     Arg(usize),
+    Temp(usize),
     Arithmetic {
         op: Op,
         left: Box<Reporter>,
@@ -40,7 +60,7 @@ pub enum Reporter {
 }
 
 impl Reporter {
-    pub fn eval(&self, sprite: Option<&Sprite>, args: &[f64]) -> f64 {
+    pub fn eval(&self, sprite: Option<&Sprite>, locals: &Locals) -> f64 {
         match self {
             Reporter::Number(n) => *n,
             Reporter::Position(axis) =>
@@ -50,14 +70,15 @@ impl Reporter {
                         Axis::Y => s.y,
                     }
                 }),
-            Reporter::Arg(i) => args.get(*i).copied().unwrap_or(0.0),
+            Reporter::Arg(i) => locals.args.get(*i).copied().unwrap_or(0.0),
+            Reporter::Temp(slot) => locals.temps.get(*slot).copied().unwrap_or(0.0),
             Reporter::Arithmetic { op, left, right } =>
-                op.apply(left.eval(sprite, args), right.eval(sprite, args)),
+                op.apply(left.eval(sprite, locals), right.eval(sprite, locals)),
         }
     }
 
-    pub fn truthy(&self, sprite: Option<&Sprite>, args: &[f64]) -> bool {
-        self.eval(sprite, args) != 0.0
+    pub fn truthy(&self, sprite: Option<&Sprite>, locals: &Locals) -> bool {
+        self.eval(sprite, locals) != 0.0
     }
 }
 
@@ -107,6 +128,11 @@ pub enum Instr {
     Call {
         entry: usize,
         args: Vec<Reporter>,
+        slot: Option<usize>,
+    },
+    Store {
+        slot: usize,
+        value: Reporter,
     },
     Return {
         value: Option<Reporter>,
