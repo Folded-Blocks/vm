@@ -1,4 +1,5 @@
 use crate::sprite::Sprite;
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub enum Axis {
@@ -25,20 +26,48 @@ impl Op {
     }
 }
 
+#[derive(Clone)]
+pub enum Value {
+    Number(f64),
+    Array(Rc<[Value]>),
+}
+
+impl Default for Value {
+    fn default() -> Self {
+        Value::Number(0.0)
+    }
+}
+
+impl Value {
+    fn number(&self) -> f64 {
+        match self {
+            Value::Number(n) => *n,
+            Value::Array(_) => 0.0,
+        }
+    }
+
+    fn truthy(&self) -> bool {
+        match self {
+            Value::Number(n) => *n != 0.0,
+            Value::Array(items) => !items.is_empty(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Locals {
-    pub args: Vec<f64>,
-    temps: Vec<f64>,
+    pub args: Vec<Value>,
+    temps: Vec<Value>,
 }
 
 impl Locals {
-    pub fn new(args: Vec<f64>) -> Self {
+    pub fn new(args: Vec<Value>) -> Self {
         Locals { args, temps: Vec::new() }
     }
 
-    pub fn store(&mut self, slot: usize, value: f64) {
+    pub fn store(&mut self, slot: usize, value: Value) {
         if self.temps.len() <= slot {
-            self.temps.resize(slot + 1, 0.0);
+            self.temps.resize(slot + 1, Value::default());
         }
         self.temps[slot] = value;
     }
@@ -57,28 +86,57 @@ pub enum Reporter {
         left: Box<Reporter>,
         right: Box<Reporter>,
     },
+    Array(Vec<Reporter>),
+    Item {
+        index: Box<Reporter>,
+        list: Box<Reporter>,
+    },
 }
 
 impl Reporter {
-    pub fn eval(&self, sprite: Option<&Sprite>, locals: &Locals) -> f64 {
+    pub fn eval(&self, sprite: Option<&Sprite>, locals: &Locals) -> Value {
         match self {
-            Reporter::Number(n) => *n,
+            Reporter::Number(n) => Value::Number(*n),
             Reporter::Position(axis) =>
-                sprite.map_or(0.0, |s| {
-                    match axis {
-                        Axis::X => s.x,
-                        Axis::Y => s.y,
-                    }
-                }),
-            Reporter::Arg(i) => locals.args.get(*i).copied().unwrap_or(0.0),
-            Reporter::Temp(slot) => locals.temps.get(*slot).copied().unwrap_or(0.0),
+                Value::Number(
+                    sprite.map_or(0.0, |s| {
+                        match axis {
+                            Axis::X => s.x,
+                            Axis::Y => s.y,
+                        }
+                    })
+                ),
+            Reporter::Arg(i) => locals.args.get(*i).cloned().unwrap_or_default(),
+            Reporter::Temp(slot) => locals.temps.get(*slot).cloned().unwrap_or_default(),
             Reporter::Arithmetic { op, left, right } =>
-                op.apply(left.eval(sprite, locals), right.eval(sprite, locals)),
+                Value::Number(op.apply(left.number(sprite, locals), right.number(sprite, locals))),
+            Reporter::Array(items) =>
+                Value::Array(
+                    items
+                        .iter()
+                        .map(|i| i.eval(sprite, locals))
+                        .collect()
+                ),
+            Reporter::Item { index, list } => {
+                let index = index.number(sprite, locals) as usize;
+                match list.eval(sprite, locals) {
+                    Value::Array(items) if index > 0 =>
+                        items
+                            .get(index - 1)
+                            .cloned()
+                            .unwrap_or_default(),
+                    _ => Value::default(),
+                }
+            }
         }
     }
 
+    pub fn number(&self, sprite: Option<&Sprite>, locals: &Locals) -> f64 {
+        self.eval(sprite, locals).number()
+    }
+
     pub fn truthy(&self, sprite: Option<&Sprite>, locals: &Locals) -> bool {
-        self.eval(sprite, locals) != 0.0
+        self.eval(sprite, locals).truthy()
     }
 }
 

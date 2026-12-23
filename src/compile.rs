@@ -80,7 +80,10 @@ impl Code {
     /// Save a value now, so a call that runs after it can't change it
     fn pin(&mut self, value: Reporter) -> Reporter {
         match value {
-            Reporter::Position(_) | Reporter::Arithmetic { .. } => {
+            | Reporter::Position(_)
+            | Reporter::Arithmetic { .. }
+            | Reporter::Array(_)
+            | Reporter::Item { .. } => {
                 let slot = self.slot();
                 self.out.push(Instr::Store { slot, value });
                 Reporter::Temp(slot)
@@ -111,6 +114,16 @@ fn compile_call(c: &mut Code, b: &BlockJson, slot: Option<usize>) {
 fn reporter_of(c: &mut Code, b: &BlockJson) -> Reporter {
     match b.kind.as_str() {
         "position" => Reporter::Position(axis(b)),
+        "position_xy" =>
+            Reporter::Array(vec![Reporter::Position(Axis::X), Reporter::Position(Axis::Y)]),
+        "item_of" => {
+            let mut index = reporter(c, b, "INDEX", "INDEX");
+            if input_has_call(b, "LIST") {
+                index = c.pin(index);
+            }
+            let list = reporter(c, b, "LIST", "LIST");
+            Reporter::Item { index: Box::new(index), list: Box::new(list) }
+        }
         "arithmetic" => arithmetic(c, b),
         "procedure_arg" => arg_reporter(b),
         "call" => {
@@ -204,6 +217,9 @@ fn call_args(c: &mut Code, b: &BlockJson) -> Vec<Reporter> {
                     .position(|o| o == picked)
                     .unwrap_or(0);
                 out.push(Reporter::Number(index as f64));
+            }
+            "array" if b.inputs.get(&format!("PART{i}")).and_then(|i| i.child()).is_none() => {
+                out.push(Reporter::Array(Vec::new()));
             }
             _ => {
                 let input = format!("PART{i}");

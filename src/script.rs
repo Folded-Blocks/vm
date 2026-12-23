@@ -1,4 +1,4 @@
-use crate::program::{ Instr, Locals };
+use crate::program::{ Instr, Locals, Value };
 use crate::sprite::Sprite;
 use std::rc::Rc;
 
@@ -79,31 +79,31 @@ impl Script {
                 Instr::ChangeX { dx } => {
                     let locals = self.locals();
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let dx = dx.eval(Some(sprite), locals);
+                        let dx = dx.number(Some(sprite), locals);
                         sprite.change_x(dx);
                     }
                 }
                 Instr::ChangeY { dy } => {
                     let locals = self.locals();
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let dy = dy.eval(Some(sprite), locals);
+                        let dy = dy.number(Some(sprite), locals);
                         sprite.change_y(dy);
                     }
                 }
                 Instr::Turn { degrees, ccw } => {
                     let locals = self.locals();
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
-                        let degrees = degrees.eval(Some(sprite), locals);
+                        let degrees = degrees.number(Some(sprite), locals);
                         sprite.turn(if ccw { -degrees } else { degrees });
                     }
                 }
                 Instr::SetFps { fps: new } => {
                     let locals = self.locals();
-                    *fps = new.eval(sprites.get(self.sprite), locals).max(1.0);
+                    *fps = new.number(sprites.get(self.sprite), locals).max(1.0);
                 }
                 Instr::RepeatStart { count, end } => {
                     let locals = self.locals();
-                    let count = count.eval(sprites.get(self.sprite), locals).max(0.0) as u32;
+                    let count = count.number(sprites.get(self.sprite), locals).max(0.0) as u32;
                     if count == 0 {
                         self.pc = end + 1;
                     } else {
@@ -144,7 +144,7 @@ impl Script {
                 }
                 Instr::Wait { ms, factor } => {
                     let locals = self.locals();
-                    let ms = ms.eval(sprites.get(self.sprite), locals) * factor;
+                    let ms = ms.number(sprites.get(self.sprite), locals) * factor;
                     self.wait_until = Some(now + ms.max(0.0));
                     return true;
                 }
@@ -166,7 +166,7 @@ impl Script {
                     let bound = args
                         .iter()
                         .map(|a| a.eval(sprite, caller))
-                        .collect::<Vec<f64>>();
+                        .collect::<Vec<Value>>();
                     self.calls.push(CallFrame {
                         ret: self.pc,
                         locals: Locals::new(bound),
@@ -184,7 +184,7 @@ impl Script {
                         return false;
                     };
                     if let Some(slot) = frame.slot {
-                        let value = value.map_or(0.0, |v| {
+                        let value = value.map_or(Value::default(), |v| {
                             v.eval(sprites.get(self.sprite), &frame.locals)
                         });
                         self.locals_mut().store(slot, value);
