@@ -34,7 +34,7 @@ impl Vm {
             .dyn_into::<CanvasRenderingContext2d>()?;
 
         Ok(Vm {
-            sprites: Vec::new(),
+            sprites: vec![Sprite::stage()],
             scripts: Vec::new(),
             base_fps: FPS,
             fps: FPS,
@@ -139,6 +139,10 @@ impl Vm {
             );
         }
         for (i, sp) in self.sprites.iter().enumerate() {
+            if sp.is_stage {
+                out.push_str(&format!("  sprite {i}: stage\n"));
+                continue;
+            }
             out.push_str(
                 &format!("  sprite {i}: x {:.1} y {:.1} dir {:.1}\n", sp.x, sp.y, sp.direction)
             );

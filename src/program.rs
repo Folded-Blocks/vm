@@ -54,6 +54,19 @@ impl Value {
         }
     }
 
+    fn text(&self) -> String {
+        match self {
+            Value::Number(n) => (n + 0.0).to_string(),
+            Value::Text(t) => t.to_string(),
+            Value::Array(items) =>
+                items
+                    .iter()
+                    .map(|i| i.text())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+        }
+    }
+
     fn truthy(&self) -> bool {
         match self {
             Value::Number(n) => *n != 0.0,
@@ -96,6 +109,11 @@ pub enum Reporter {
         left: Box<Reporter>,
         right: Box<Reporter>,
     },
+    And(Box<Reporter>, Box<Reporter>),
+    Or(Box<Reporter>, Box<Reporter>),
+    Xor(Box<Reporter>, Box<Reporter>),
+    Not(Box<Reporter>),
+    Join(Vec<Reporter>),
     Array(Vec<Reporter>),
     Item {
         index: Box<Reporter>,
@@ -121,6 +139,21 @@ impl Reporter {
             Reporter::Temp(slot) => locals.temps.get(*slot).cloned().unwrap_or_default(),
             Reporter::Arithmetic { op, left, right } =>
                 Value::Number(op.apply(left.number(sprite, locals), right.number(sprite, locals))),
+            Reporter::And(a, b) =>
+                Value::Number((a.truthy(sprite, locals) && b.truthy(sprite, locals)).into()),
+            Reporter::Or(a, b) =>
+                Value::Number((a.truthy(sprite, locals) || b.truthy(sprite, locals)).into()),
+            Reporter::Xor(a, b) =>
+                Value::Number((a.truthy(sprite, locals) != b.truthy(sprite, locals)).into()),
+            Reporter::Not(a) => Value::Number((!a.truthy(sprite, locals)).into()),
+            Reporter::Join(items) =>
+                Value::Text(
+                    items
+                        .iter()
+                        .map(|i| i.eval(sprite, locals).text())
+                        .collect::<String>()
+                        .into()
+                ),
             Reporter::Array(items) =>
                 Value::Array(
                     items
@@ -158,6 +191,10 @@ pub enum Instr {
     },
     ChangeY {
         dy: Reporter,
+    },
+    SetPosition {
+        axis: Axis,
+        value: Reporter,
     },
     Turn {
         degrees: Reporter,

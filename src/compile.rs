@@ -80,15 +80,12 @@ impl Code {
     /// Save a value now, so a call that runs after it can't change it
     fn pin(&mut self, value: Reporter) -> Reporter {
         match value {
-            | Reporter::Position(_)
-            | Reporter::Arithmetic { .. }
-            | Reporter::Array(_)
-            | Reporter::Item { .. } => {
+            Reporter::Number(_) | Reporter::Text(_) | Reporter::Arg(_) | Reporter::Temp(_) => value,
+            _ => {
                 let slot = self.slot();
                 self.out.push(Instr::Store { slot, value });
                 Reporter::Temp(slot)
             }
-            _ => value,
         }
     }
 }
@@ -120,23 +117,23 @@ fn reporter_of(c: &mut Code, b: &BlockJson) -> Reporter {
         "position" => Reporter::Position(axis(b)),
         "position_xy" =>
             Reporter::Array(vec![Reporter::Position(Axis::X), Reporter::Position(Axis::Y)]),
-        "new_array" => {
-            let count = extra(b, "itemCount")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            let mut items = Vec::new();
-            for i in 1..=count {
-                push_value(c, b, &format!("ITEM{i}"), &mut items);
+        "new_array" => Reporter::Array(rows(c, b, "ITEM", 1, "itemCount")),
+        "join" => Reporter::Join(rows(c, b, "TEXT", 0, "textCount")),
+        "logic" => {
+            let (left, right) = pair(c, b, "A", "B");
+            match b.fields.get("OP").and_then(|v| v.as_str()) {
+                Some("OR") => Reporter::Or(left, right),
+                Some("XOR") => Reporter::Xor(left, right),
+                Some("NAND") => Reporter::Not(Box::new(Reporter::And(left, right))),
+                Some("NOR") => Reporter::Not(Box::new(Reporter::Or(left, right))),
+                Some("XNOR") => Reporter::Not(Box::new(Reporter::Xor(left, right))),
+                _ => Reporter::And(left, right),
             }
-            Reporter::Array(items)
         }
+        "not" => Reporter::Not(Box::new(reporter(c, b, "VALUE", "VALUE"))),
         "item_of" => {
-            let mut index = reporter(c, b, "INDEX", "INDEX");
-            if input_has_call(b, "LIST") {
-                index = c.pin(index);
-            }
-            let list = reporter(c, b, "LIST", "LIST");
-            Reporter::Item { index: Box::new(index), list: Box::new(list) }
+            let (index, list) = pair(c, b, "INDEX", "LIST");
+            Reporter::Item { index, list }
         }
         "arithmetic" => arithmetic(c, b),
         "procedure_arg" => arg_reporter(b),
@@ -147,6 +144,25 @@ fn reporter_of(c: &mut Code, b: &BlockJson) -> Reporter {
         }
         _ => Reporter::Number(b.fields.values().map(field_number).next().unwrap_or(0.0)),
     }
+}
+
+fn rows(c: &mut Code, b: &BlockJson, name: &str, first: u64, key: &str) -> Vec<Reporter> {
+    let count = extra(b, key)
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    for i in first..=count {
+        push_value(c, b, &format!("{name}{i}"), &mut out);
+    }
+    out
+}
+
+fn pair(c: &mut Code, b: &BlockJson, a: &str, z: &str) -> (Box<Reporter>, Box<Reporter>) {
+    let mut left = reporter(c, b, a, a);
+    if input_has_call(b, z) {
+        left = c.pin(left);
+    }
+    (Box::new(left), Box::new(reporter(c, b, z, z)))
 }
 
 fn arg_reporter(b: &BlockJson) -> Reporter {
@@ -262,6 +278,10 @@ fn compile_block(b: &BlockJson, c: &mut Code) {
         "change_y" => {
             let dy = reporter(c, b, "DY", "DY");
             c.out.push(Instr::ChangeY { dy });
+        }
+        "set_position" => {
+            let value = reporter(c, b, "VALUE", "VALUE");
+            c.out.push(Instr::SetPosition { axis: axis(b), value });
         }
         "turn" => {
             let ccw = b.fields.get("DIR").and_then(|v| v.as_str()) == Some("CCW");

@@ -1,4 +1,4 @@
-use crate::program::{ Instr, Locals, Value };
+use crate::program::{ Axis, Instr, Locals, Value };
 use crate::sprite::Sprite;
 use std::rc::Rc;
 
@@ -88,6 +88,16 @@ impl Script {
                     if let Some(sprite) = sprites.get_mut(self.sprite) {
                         let dy = dy.number(Some(sprite), locals);
                         sprite.change_y(dy);
+                    }
+                }
+                Instr::SetPosition { axis, value } => {
+                    let locals = self.locals();
+                    if let Some(sprite) = sprites.get_mut(self.sprite) {
+                        let value = value.number(Some(sprite), locals);
+                        match axis {
+                            Axis::X => sprite.go_to(value, sprite.y),
+                            Axis::Y => sprite.go_to(sprite.x, value),
+                        }
                     }
                 }
                 Instr::Turn { degrees, ccw } => {
