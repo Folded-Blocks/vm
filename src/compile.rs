@@ -113,9 +113,23 @@ fn compile_call(c: &mut Code, b: &BlockJson, slot: Option<usize>) {
 
 fn reporter_of(c: &mut Code, b: &BlockJson) -> Reporter {
     match b.kind.as_str() {
+        "shadow_str" => {
+            let text = b.fields.get("TEXT").and_then(|v| v.as_str());
+            Reporter::Text(text.unwrap_or("").into())
+        }
         "position" => Reporter::Position(axis(b)),
         "position_xy" =>
             Reporter::Array(vec![Reporter::Position(Axis::X), Reporter::Position(Axis::Y)]),
+        "new_array" => {
+            let count = extra(b, "itemCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let mut items = Vec::new();
+            for i in 1..=count {
+                push_value(c, b, &format!("ITEM{i}"), &mut items);
+            }
+            Reporter::Array(items)
+        }
         "item_of" => {
             let mut index = reporter(c, b, "INDEX", "INDEX");
             if input_has_call(b, "LIST") {
@@ -182,6 +196,15 @@ fn reporter(c: &mut Code, b: &BlockJson, input: &str, field: &str) -> Reporter {
     }
 }
 
+fn push_value(c: &mut Code, b: &BlockJson, input: &str, out: &mut Vec<Reporter>) {
+    if input_has_call(b, input) {
+        for value in out.iter_mut() {
+            *value = c.pin(value.clone());
+        }
+    }
+    out.push(reporter(c, b, input, input));
+}
+
 fn call_args(c: &mut Code, b: &BlockJson) -> Vec<Reporter> {
     let parts = extra(b, "parts")
         .and_then(|v| v.as_array())
@@ -222,14 +245,7 @@ fn call_args(c: &mut Code, b: &BlockJson) -> Vec<Reporter> {
                 out.push(Reporter::Array(Vec::new()));
             }
             _ => {
-                let input = format!("PART{i}");
-                if input_has_call(b, &input) {
-                    out = out
-                        .into_iter()
-                        .map(|a| c.pin(a))
-                        .collect();
-                }
-                out.push(reporter(c, b, &input, &input));
+                push_value(c, b, &format!("PART{i}"), &mut out);
             }
         }
     }

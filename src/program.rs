@@ -29,6 +29,7 @@ impl Op {
 #[derive(Clone)]
 pub enum Value {
     Number(f64),
+    Text(Rc<str>),
     Array(Rc<[Value]>),
 }
 
@@ -42,6 +43,13 @@ impl Value {
     fn number(&self) -> f64 {
         match self {
             Value::Number(n) => *n,
+            Value::Text(t) =>
+                t
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n: &f64| n.is_finite())
+                    .unwrap_or(0.0),
             Value::Array(_) => 0.0,
         }
     }
@@ -49,6 +57,7 @@ impl Value {
     fn truthy(&self) -> bool {
         match self {
             Value::Number(n) => *n != 0.0,
+            Value::Text(t) => !t.is_empty(),
             Value::Array(items) => !items.is_empty(),
         }
     }
@@ -77,6 +86,7 @@ impl Locals {
 #[derive(Clone)]
 pub enum Reporter {
     Number(f64),
+    Text(Rc<str>),
     Position(Axis),
     /// The value a procedure was called with, by argument position
     Arg(usize),
@@ -97,6 +107,7 @@ impl Reporter {
     pub fn eval(&self, sprite: Option<&Sprite>, locals: &Locals) -> Value {
         match self {
             Reporter::Number(n) => Value::Number(*n),
+            Reporter::Text(t) => Value::Text(t.clone()),
             Reporter::Position(axis) =>
                 Value::Number(
                     sprite.map_or(0.0, |s| {
